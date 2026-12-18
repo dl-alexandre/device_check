@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- Raise the minimum Req, JOSE, Mint and HPAX versions to exclude releases with known advisories.
+
 ## 0.3.0 (2026-06-10)
 
 ### Changed
