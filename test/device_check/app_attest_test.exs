@@ -65,7 +65,7 @@ defmodule DeviceCheck.AppAttestTest do
              AppAttest.verify_attestation(
                attestation,
                @key_id,
-               "wrong challenge",
+               "wrong test challenge",
                vector_options()
              )
 
@@ -220,7 +220,12 @@ defmodule DeviceCheck.AppAttestTest do
              )
 
     assert {:error, :client_data_challenge_mismatch} =
-             AppAttest.verify_assertion(assertion, client_data, attestation, "other challenge", 2,
+             AppAttest.verify_assertion(
+               assertion,
+               client_data,
+               attestation,
+               "other test challenge",
+               2,
                allowed_bundle_versions: ["1"]
              )
 
@@ -274,6 +279,49 @@ defmodule DeviceCheck.AppAttestTest do
              verify.(Map.put(fields, "apple_validation_category_01", 3))
   end
 
+  test "requires ED for extension data unless explicitly accepting the Apple sample format" do
+    strict = Keyword.delete(vector_options(), :allow_unflagged_extensions)
+
+    assert {:error, :invalid_authenticator_flags} =
+             AppAttest.verify_attestation(attestation_object(), @key_id, @challenge, strict)
+
+    {key, assertion, data, challenge, _} = signed_assertion(5, nil, 0)
+    opts = [allowed_bundle_versions: ["1"]]
+
+    assert {:error, :invalid_authenticator_flags} =
+             AppAttest.verify_assertion(assertion, data, key, challenge, 4, opts)
+
+    assert {:ok, %{counter: 5}} =
+             AppAttest.verify_assertion(
+               assertion,
+               data,
+               key,
+               challenge,
+               4,
+               [allow_unflagged_extensions: true] ++ opts
+             )
+
+    assert {:error, :bundle_version_not_allowed} =
+             AppAttest.verify_assertion(assertion, data, key, challenge, 4,
+               allow_unflagged_extensions: true,
+               allowed_bundle_versions: ["2"]
+             )
+  end
+
+  test "rejects short challenges for both attestation and assertion" do
+    short = :binary.copy("a", 15)
+
+    assert {:error, :invalid_verification_options} =
+             AppAttest.verify_attestation(attestation_object(), @key_id, short, vector_options())
+
+    {key, assertion, data, _, _} = signed_assertion(5)
+
+    assert {:error, :invalid_client_data} =
+             AppAttest.verify_assertion(assertion, data, key, short, 4,
+               allowed_bundle_versions: ["1"]
+             )
+  end
+
   test "rejects truncated and oversized attestation input" do
     object = attestation_object()
 
@@ -308,6 +356,7 @@ defmodule DeviceCheck.AppAttestTest do
       app_id: @app_id,
       environment: :production,
       challenge_hash_mode: :raw,
+      allow_unflagged_extensions: true,
       allowed_bundle_versions: ["1"],
       now: @now
     ]
@@ -327,7 +376,7 @@ defmodule DeviceCheck.AppAttestTest do
 
   defp bytes!(%Tag{tag: :bytes, value: value}), do: value
 
-  defp signed_assertion(counter, extra_fields \\ nil) do
+  defp signed_assertion(counter, extra_fields \\ nil, flags \\ 0x80) do
     app_id = @app_id
     challenge = "login-challenge-#{counter}"
     client_data = Jason.encode!(%{"challenge" => challenge, "operation" => "login"})
@@ -341,7 +390,8 @@ defmodule DeviceCheck.AppAttestTest do
         }
 
     authenticator_data =
-      :crypto.hash(:sha256, app_id) <> <<0, counter::unsigned-big-32>> <> Cbor.encode(extensions)
+      :crypto.hash(:sha256, app_id) <>
+        <<flags, counter::unsigned-big-32>> <> Cbor.encode(extensions)
 
     signed_data = authenticator_data <> :crypto.hash(:sha256, client_data)
     signature = :crypto.sign(:ecdsa, :sha256, signed_data, [private_key, :secp256r1])

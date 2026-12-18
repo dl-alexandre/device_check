@@ -7,6 +7,7 @@
 - Server-side Apple App Attest verification for attestations, assertions, and fraud receipts.
 - Pinned Apple certificate roots, bounded CBOR/ASN.1 parsing, atomic persistence guidance, and receipt refresh support.
 - Positive Apple test-vector coverage, negative verification tests, and mocked receipt-refresh tests.
+- Enforce a 16-byte minimum challenge and check the extension flag by default. Document the explicit compatibility settings for Apple's published example.
 
 ## 0.3.1 (2026-12-18)
 

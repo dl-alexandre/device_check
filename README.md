@@ -82,7 +82,9 @@ Apple's development or production service. Existing `DCDevice` calls above
 remain available.
 
 The server must issue and remember a random, one-time challenge before asking
-the app to attest a key. A base64url-encoded 32-byte random value is convenient
+the app to attest a key or sign an assertion. The verifier accepts 16 to 4,096
+bytes. Use at least 16 bytes of cryptographic randomness before any encoding.
+A base64url-encoded 32-byte random value is convenient
 because the same ASCII challenge can be embedded in assertion `clientData`:
 
 ```elixir
@@ -212,7 +214,16 @@ produces a nonce and receipt client-hash that
 match the raw `example_server_challenge` instead. Set
 `challenge_hash_mode: :raw` only when the app actually passed the raw challenge
 as `clientDataHash`; this option is needed to reproduce Apple's sample vector.
-The verifier never silently tries both interpretations. Historical fixture tests
+The verifier never silently tries both interpretations.
+
+App Attest requires signed extension data for the validation category and build
+number. Both verifiers require the WebAuthn extension data flag by default.
+Apple's example has flag byte `0x40` with extension data present. To reproduce
+it, also set `allow_unflagged_extensions: true`. This only permits the missing
+flag. Extension contents, app identity, signature, and policy checks still apply.
+Enable this option only for a verified Apple client format that needs it.
+
+Historical fixture tests
 set `:now` to an instant during the sample's validity period. Omit this option
 in production. Never take the server clock or verification policy from a client.
 

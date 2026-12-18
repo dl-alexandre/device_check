@@ -43,6 +43,11 @@ defmodule DeviceCheck.AppAttest do
   checked against server-provided app identity, environment, challenge, and
   allowlists.
 
+  Both verification paths require the authenticator extension flag by default.
+  Set `:allow_unflagged_extensions` only for Apple data like the published
+  sample that contains the extension map with the flag unset. The extensions
+  must still be present, signed, and valid. Challenges must be 16–4,096 bytes.
+
   See the README for integration examples and the transaction requirements for
   consuming challenges and persisting assertion counters.
   """
@@ -54,7 +59,7 @@ defmodule DeviceCheck.AppAttest do
   @max_attestation_size 131_072
   @max_assertion_size 65_536
   @max_client_data_size 65_536
-  @max_challenge_size 4_096
+  @challenge_sizes 16..4_096
   @max_certificate_size 16_384
   @max_receipt_size 65_536
   @category_key "apple_validation_category_01"
@@ -62,7 +67,13 @@ defmodule DeviceCheck.AppAttest do
   @development_aaguid "appattestdevelop"
   @production_aaguid "appattest" <> <<0::56>>
   @default_categories [1, 2, 3, 4, 5, 6]
-  @app_options [:app_id, :environment, :allowed_bundle_versions, :allowed_validation_categories]
+  @app_options [
+    :allow_unflagged_extensions,
+    :app_id,
+    :environment,
+    :allowed_bundle_versions,
+    :allowed_validation_categories
+  ]
   @attestation_options @app_options ++ [:challenge_hash_mode, :now, :platform]
   @assertion_options @app_options ++ [:challenge_field]
   @receipt_options [:app_id, :public_key, :expected_type, :expected_client_hash, :now]
@@ -71,7 +82,7 @@ defmodule DeviceCheck.AppAttest do
   Verify a CBOR App Attest attestation object.
 
   `key_id` is the Base64 key identifier returned by `DCAppAttestService` and
-  `challenge` is the exact one-time binary challenge issued by your server.
+  `challenge` is the exact one-time binary challenge issued by your server (16 to 4,096 bytes).
 
   Required options are `:app_id` (`"TEAMID.bundle.identifier"`),
   `:environment` (`:development` or `:production`), and a nonempty
@@ -298,7 +309,7 @@ defmodule DeviceCheck.AppAttest do
 
   defp validate_common(app_id, environment, challenge, %DateTime{})
        when is_binary(app_id) and byte_size(app_id) in 3..255 and is_binary(challenge) and
-              byte_size(challenge) in 1..@max_challenge_size and
+              byte_size(challenge) in @challenge_sizes and
               environment in [:development, :production] do
     if String.valid?(app_id) and String.contains?(app_id, "."),
       do: :ok,
@@ -393,7 +404,7 @@ defmodule DeviceCheck.AppAttest do
          opts
        ) do
     with true <-
-           (flags_valid?(flags) and Bitwise.band(flags, 0x40) == 0x40) ||
+           flags_valid?(flags, :attestation, opts) ||
              {:error, :invalid_authenticator_flags},
          true <- counter == 0 || {:error, :invalid_attestation_counter},
          true <-
@@ -431,7 +442,7 @@ defmodule DeviceCheck.AppAttest do
          opts
        ) do
     with true <-
-           (flags_valid?(flags) and Bitwise.band(flags, 0x40) == 0) ||
+           flags_valid?(flags, :assertion, opts) ||
              {:error, :invalid_authenticator_flags},
          true <- counter > 0 || {:error, :invalid_assertion_counter},
          true <-
@@ -523,7 +534,13 @@ defmodule DeviceCheck.AppAttest do
     end
   end
 
-  defp flags_valid?(flags), do: Bitwise.band(flags, 0x22) == 0
+  defp flags_valid?(flags, kind, opts) do
+    attested_data? = Bitwise.band(flags, 0x40) != 0
+    extensions? = Bitwise.band(flags, 0x80) != 0
+
+    Bitwise.band(flags, 0x22) == 0 and attested_data? == (kind == :attestation) and
+      (extensions? or Keyword.get(opts, :allow_unflagged_extensions, false) === true)
+  end
 
   defp expected_aaguid(:development), do: @development_aaguid
   defp expected_aaguid(:production), do: @production_aaguid
@@ -549,7 +566,7 @@ defmodule DeviceCheck.AppAttest do
 
   defp validate_client_data(client_data, challenge, opts)
        when byte_size(client_data) in 1..@max_client_data_size and
-              byte_size(challenge) in 1..@max_challenge_size do
+              byte_size(challenge) in @challenge_sizes do
     challenge_field = Keyword.get(opts, :challenge_field, "challenge")
 
     with true <- is_binary(challenge_field) and byte_size(challenge_field) in 1..64,
