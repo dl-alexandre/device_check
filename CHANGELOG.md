@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 (2026-12-18)
+
+### Added
+
+- Server-side Apple App Attest verification for attestations, assertions, and fraud receipts.
+- Pinned Apple certificate roots, bounded CBOR/ASN.1 parsing, atomic persistence guidance, and receipt refresh support.
+- Positive Apple test-vector coverage, negative verification tests, and mocked receipt-refresh tests.
+
 ## 0.3.1 (2026-12-18)
 
 ### Security

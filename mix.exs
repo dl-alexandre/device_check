@@ -1,7 +1,7 @@
 defmodule DeviceCheck.MixProject do
   use Mix.Project
 
-  @version "0.3.1"
+  @version "0.4.0"
   @source_url "https://github.com/dl-alexandre/device_check"
 
   def project do
@@ -32,7 +32,9 @@ defmodule DeviceCheck.MixProject do
   defp deps do
     [
       {:req, ">= 0.6.1 and < 1.0.0"},
+      {:jason, "~> 1.4"},
       {:jose, ">= 1.11.13 and < 2.0.0"},
+      {:cbor, "~> 1.0.2"},
       # Enforce patched HTTP dependencies even when the host app keeps an older lock.
       {:mint, "~> 1.12", runtime: false},
       {:hpax, ">= 1.1.1 and < 2.0.0", runtime: false},
@@ -44,14 +46,14 @@ defmodule DeviceCheck.MixProject do
   end
 
   defp description do
-    "Elixir client for the Apple DeviceCheck API (validate device tokens, query state, update bits)."
+    "Elixir client for Apple DeviceCheck and server-side App Attest verification."
   end
 
   defp package do
     [
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib mix.exs README.md CHANGELOG.md LICENSE .formatter.exs)
+      files: ~w(lib priv mix.exs README.md CHANGELOG.md LICENSE .formatter.exs)
     ]
   end
 
@@ -62,6 +64,11 @@ defmodule DeviceCheck.MixProject do
       source_ref: "v#{@version}",
       groups_for_modules: [
         Auth: [DeviceCheck.Token, DeviceCheck.TokenCache],
+        AppAttest: [
+          DeviceCheck.AppAttest,
+          DeviceCheck.AppAttest.Attestation,
+          DeviceCheck.AppAttest.Receipt
+        ],
         HTTP: [DeviceCheck.Client, DeviceCheck.Config],
         Device: [DeviceCheck],
         Errors: [DeviceCheck.Error]
