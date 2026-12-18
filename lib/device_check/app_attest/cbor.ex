@@ -15,16 +15,9 @@ defmodule DeviceCheck.AppAttest.CBOR do
 
     with true <- byte_size(binary) <= max_bytes || {:error, :cbor_too_large},
          {:ok, rest, _items} <- scan_item(binary, 0, 0),
-         {:ok, _decoded, decoded_rest} <- CBOR.decode(binary),
+         {:ok, value, decoded_rest} <- CBOR.decode(binary),
          true <- decoded_rest == rest || {:error, :invalid_cbor} do
-      consumed = byte_size(binary) - byte_size(rest)
-      decoded_binary = binary_part(binary, 0, consumed)
-
-      with {:ok, value, <<>>} <- CBOR.decode(decoded_binary) do
-        {:ok, value, rest}
-      else
-        _ -> {:error, :invalid_cbor}
-      end
+      {:ok, value, rest}
     else
       {:error, _} = error -> error
       false -> {:error, :invalid_cbor}
@@ -67,7 +60,7 @@ defmodule DeviceCheck.AppAttest.CBOR do
 
   defp scan_major(major, length, rest, _depth, items) when major in [2, 3] do
     if length <= byte_size(rest) do
-      <<_value::binary-size(length), tail::binary>> = rest
+      <<_value::binary-size(^length), tail::binary>> = rest
       {:ok, tail, items}
     else
       {:error, :invalid_cbor}

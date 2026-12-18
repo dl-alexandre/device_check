@@ -1,8 +1,8 @@
 defmodule DeviceCheck.AppAttest.Certificate do
   @moduledoc false
 
-  @ec_public_key_oid {1, 2, 840, 10045, 2, 1}
-  @p256_oid {1, 2, 840, 10045, 3, 1, 7}
+  @ec_public_key_oid {1, 2, 840, 10_045, 2, 1}
+  @p256_oid {1, 2, 840, 10_045, 3, 1, 7}
   @nonce_oid {1, 2, 840, 113_635, 100, 8, 2}
   @acl_blob_oid {1, 2, 840, 113_635, 100, 8, 6}
   @expected_acl_blob Base.decode64!(
@@ -65,7 +65,6 @@ defmodule DeviceCheck.AppAttest.Certificate do
       :ok
     else
       {:error, _} = error -> error
-      false -> {:error, :attestation_nonce_mismatch}
       _ -> {:error, :invalid_attestation_extension}
     end
   end
@@ -140,7 +139,6 @@ defmodule DeviceCheck.AppAttest.Certificate do
       :ok
     else
       {:error, _} = error -> error
-      false -> {:error, :macos_acl_blob_mismatch}
       _ -> {:error, :invalid_macos_acl_blob}
     end
   end
@@ -158,8 +156,14 @@ defmodule DeviceCheck.AppAttest.Certificate do
   defp extension_with_oid?(_, _), do: false
 
   defp verify_event(_certificate, {:extension, _extension}, state), do: {:unknown, state}
-  defp verify_event(_certificate, :valid, state), do: {:valid, state}
-  defp verify_event(_certificate, :valid_peer, state), do: {:valid, state}
+
+  # OTP evaluates against its wall clock. Also enforce the verification
+  # instant when the caller explicitly supplies a historical clock.
+  defp verify_event(certificate, event, now) when event in [:valid, :valid_peer] do
+    if valid_at?(certificate, now),
+      do: {:valid, now},
+      else: {:fail, {:bad_cert, :invalid_validity_window}}
+  end
 
   defp verify_event(certificate, {:bad_cert, reason}, now)
        when reason in [:cert_expired, :cert_not_yet_valid] do
@@ -238,7 +242,7 @@ defmodule DeviceCheck.AppAttest.Certificate do
   defp read_tlv(<<tag, length_byte, rest::binary>>) do
     with {:ok, length, body} <- read_length(length_byte, rest),
          true <- length <= 65_536 and byte_size(body) >= length do
-      <<value::binary-size(length), tail::binary>> = body
+      <<value::binary-size(^length), tail::binary>> = body
       {:ok, tag, value, tail}
     else
       _ -> {:error, :invalid_asn1}
@@ -253,7 +257,7 @@ defmodule DeviceCheck.AppAttest.Certificate do
     count = Bitwise.band(length_byte, 0x7F)
 
     if count in 1..4 and byte_size(rest) >= count do
-      <<encoded_length::binary-size(count), tail::binary>> = rest
+      <<encoded_length::binary-size(^count), tail::binary>> = rest
       length = :binary.decode_unsigned(encoded_length)
 
       if hd(:binary.bin_to_list(encoded_length)) == 0 or length < 0x80,

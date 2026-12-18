@@ -33,10 +33,10 @@ defmodule DeviceCheck.AppAttestReceiptRefreshTest do
     Req.Test.expect(__MODULE__, fn conn ->
       assert conn.host == "data.appattest.apple.com"
       assert conn.request_path == "/v1/attestationData"
-      Plug.Conn.resp(conn, 304, "Not Modified")
+      Plug.Conn.resp(conn, 304, "private receipt value")
     end)
 
-    assert {:error, {:apple_receipt_http_error, 304, "Not Modified"}} =
+    assert {:error, {:apple_receipt_http_error, 304}} =
              AppAttest.refresh_receipt(
                @receipt,
                Keyword.merge(opts,

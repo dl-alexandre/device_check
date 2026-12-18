@@ -5,6 +5,7 @@ defmodule DeviceCheck.Config do
   @default_development_url "https://api.development.devicecheck.apple.com"
   @default_ttl 60 * 60
 
+  @derive {Inspect, except: [:private_key, :private_key_path, :req_options]}
   defstruct [
     :team_id,
     :key_id,

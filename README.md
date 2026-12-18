@@ -1,12 +1,11 @@
 # DeviceCheck
 
-Elixir client for the [Apple DeviceCheck API](https://developer.apple.com/documentation/devicecheck).
+Elixir client for [Apple DeviceCheck](https://developer.apple.com/documentation/devicecheck)
+and server-side [App Attest](#server-side-app-attest).
 
-It supports the server-side DeviceCheck endpoints for:
-
-- validating a device token from `DCDevice`
-- querying the two Apple-hosted fraud bits
-- updating one or both bits
+- Verify App Attest attestations and signed assertions locally.
+- Verify fraud assessment receipts and refresh them with Apple.
+- Validate a `DCDevice` token and query or update its two fraud bits.
 
 ## Installation
 
@@ -100,7 +99,7 @@ the exact challenge and an app identifier configured by the server:
   DeviceCheck.AppAttest.verify_attestation(attestation_object, key_id, challenge,
     app_id: "TEAMID1234.com.example.myapp",
     environment: :production,
-    allowed_validation_categories: [1, 4],
+    allowed_validation_categories: [4],
     allowed_bundle_versions: ["42"]
   )
 
@@ -111,6 +110,13 @@ The app identifier is the App ID prefix followed by a period and the bundle
 identifier. Use the signing identifier for macOS. Keep development and
 production keys separate. For macOS, pass `platform: :macos`; verification then
 requires Apple's documented access-control extension value.
+
+Both verification functions require a nonempty `:allowed_bundle_versions` list.
+Use your actual build numbers as strings. The examples accept only category
+`4` (App Store distribution). By default the verifier accepts categories 1
+through 6. Category 10 requires explicit opt-in. Choose categories appropriate
+for the distribution channels you support, following
+[Apple's validation categories](https://developer.apple.com/documentation/devicecheck/validating-apps-that-connect-to-your-server).
 
 For subsequent sensitive requests, have the app build `clientData` containing
 the outstanding challenge, hash that exact byte string for
@@ -125,12 +131,20 @@ server:
     stored_attestation,
     challenge,
     stored_attestation.counter,
-    allowed_validation_categories: [1, 4],
+    app_id: "TEAMID1234.com.example.myapp",
+    environment: :production,
+    allowed_validation_categories: [4],
     allowed_bundle_versions: ["42"]
   )
 
 # Atomically consume the challenge and store next_counter before accepting the request.
 ```
+
+The signed `client_data` must be the original JSON bytes. Include a string
+`challenge` and bind the action and parameters to the request you intend to
+authorize. Verify those fields on the server before acting. Keep verification
+options under server control. The incoming counter must exceed both the stored
+record's counter and the previous counter argument.
 
 The verifier has no persistence layer. Store the public key, original receipt,
 environment, and latest assertion counter with the user/device association.
@@ -182,7 +196,8 @@ passed as `clientDataHash` and wants to bind the receipt to them (normally
 `SHA256(challenge)`). Apple may return `304` when a refresh is too early; use
 receipt fields `not_before` and `expires_at` to schedule refreshes. The JWT is
 sent as the raw `Authorization` value, and the request body is Base64 receipt
-data.
+data. A non-200 response returns `{:error, {:apple_receipt_http_error, status}}`
+without exposing the upstream body.
 
 For a refreshed `RECEIPT`, verification requires the risk metric and both
 refresh-window dates. For the initial `ATTEST` receipt, only the fields Apple
@@ -192,11 +207,14 @@ provides in that receipt are required.
 
 Apple's current validation guide says to hash the one-time challenge before
 appending it to `authData`, and the default verifier follows that procedure.
-The same guide's published sample produces a nonce and receipt client-hash that
+The [published sample](https://developer.apple.com/documentation/devicecheck/attestation-object-validation-guide)
+produces a nonce and receipt client-hash that
 match the raw `example_server_challenge` instead. Set
 `challenge_hash_mode: :raw` only when the app actually passed the raw challenge
 as `clientDataHash`; this option is needed to reproduce Apple's sample vector.
-The verifier never silently tries both interpretations.
+The verifier never silently tries both interpretations. Historical fixture tests
+set `:now` to an instant during the sample's validity period. Omit this option
+in production. Never take the server clock or verification policy from a client.
 
 The receipt verifier supports Apple's published ECDSA/SHA-256 receipt format
 without authenticated attributes and pins Apple Root CA G3. It does not perform

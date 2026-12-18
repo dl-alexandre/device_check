@@ -6,6 +6,7 @@ defmodule DeviceCheck.AppAttest.Attestation do
   is retained as raw DER so the caller can refresh it with Apple later.
   """
 
+  @derive {Inspect, except: [:receipt, :receipt_info, :public_key]}
   defstruct [
     :key_id,
     :app_id,
@@ -56,11 +57,15 @@ defmodule DeviceCheck.AppAttest do
   @max_challenge_size 4_096
   @max_certificate_size 16_384
   @max_receipt_size 65_536
-  @rp_id_key "apple_validation_category_01"
+  @category_key "apple_validation_category_01"
   @bundle_version_key "apple_bundle_version_01"
   @development_aaguid "appattestdevelop"
   @production_aaguid "appattest" <> <<0::56>>
-  @valid_validation_categories [1, 2, 3, 4, 5, 6]
+  @default_categories [1, 2, 3, 4, 5, 6]
+  @app_options [:app_id, :environment, :allowed_bundle_versions, :allowed_validation_categories]
+  @attestation_options @app_options ++ [:challenge_hash_mode, :now, :platform]
+  @assertion_options @app_options ++ [:challenge_field]
+  @receipt_options [:app_id, :public_key, :expected_type, :expected_client_hash, :now]
 
   @doc """
   Verify a CBOR App Attest attestation object.
@@ -68,8 +73,9 @@ defmodule DeviceCheck.AppAttest do
   `key_id` is the Base64 key identifier returned by `DCAppAttestService` and
   `challenge` is the exact one-time binary challenge issued by your server.
 
-  Required options are `:app_id` (`"TEAMID.bundle.identifier"`) and
-  `:environment` (`:development` or `:production`). `:platform` defaults to
+  Required options are `:app_id` (`"TEAMID.bundle.identifier"`),
+  `:environment` (`:development` or `:production`), and a nonempty
+  `:allowed_bundle_versions` list of build strings. `:platform` defaults to
   `:ios`; use `:macos` to enforce Apple's macOS access-control extension check.
   `:challenge_hash_mode` defaults to `:sha256`, matching Apple's validation
   steps. The published Apple test vector uses `:raw`; select it only when the
@@ -90,7 +96,8 @@ defmodule DeviceCheck.AppAttest do
     platform = Keyword.get(opts, :platform, :ios)
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
-    with :ok <- validate_common(app_id, environment, challenge, now),
+    with :ok <- known_options(opts, @attestation_options),
+         :ok <- validate_common(app_id, environment, challenge, now),
          true <- platform in [:ios, :macos] || {:error, :invalid_platform},
          true <-
            byte_size(attestation_object) in 1..@max_attestation_size ||
@@ -136,10 +143,6 @@ defmodule DeviceCheck.AppAttest do
          bundle_version: parsed_auth_data.bundle_version,
          counter: 0
        }}
-    else
-      {:error, _} = error -> error
-      false -> {:error, :invalid_attestation}
-      _ -> {:error, :invalid_attestation}
     end
   rescue
     _ -> {:error, :invalid_attestation}
@@ -153,7 +156,9 @@ defmodule DeviceCheck.AppAttest do
   `client_data` must be the exact binary signed by the client and must decode
   as a JSON object with a top-level `"challenge"` string. The value is checked
   against the server's one-time `challenge` before the signature is accepted.
-  `previous_counter` is the last counter committed for this key.
+  `previous_counter` is the last counter committed for this key. Supply the
+  permitted builds in `:allowed_bundle_versions` and optionally constrain
+  `:app_id` and `:environment` to the server's current policy.
   """
   @spec verify_assertion(
           binary(),
@@ -185,16 +190,19 @@ defmodule DeviceCheck.AppAttest do
              is_integer(previous_counter) and previous_counter >= 0 and
              previous_counter <= 0xFFFFFFFF and
              is_list(opts) do
-    with :ok <- validate_client_data(client_data, challenge, opts),
+    with :ok <- known_options(opts, @assertion_options),
+         :ok <- check_stored_identity(attestation, opts),
+         :ok <- validate_client_data(client_data, challenge, opts),
          true <-
            byte_size(assertion_object) in 1..@max_assertion_size ||
              {:error, :assertion_object_too_large},
          {:ok, object} <- CBOR.decode_exact(assertion_object),
          {:ok, authenticator_data, signature} <- assertion_fields(object),
          {:ok, parsed_auth_data} <-
-           parse_assertion_auth_data(authenticator_data, attestation.app_id, attestation, opts),
+           parse_assertion_auth_data(authenticator_data, attestation.app_id, opts),
          true <-
-           parsed_auth_data.counter > previous_counter || {:error, :assertion_counter_replayed},
+           parsed_auth_data.counter > max(previous_counter, attestation.counter) ||
+             {:error, :assertion_counter_replayed},
          signed_data <- authenticator_data <> :crypto.hash(:sha256, client_data),
          true <-
            verify_es256(signed_data, signature, attestation.public_key) ||
@@ -207,7 +215,6 @@ defmodule DeviceCheck.AppAttest do
        }}
     else
       {:error, _} = error -> error
-      false -> {:error, :invalid_assertion}
       _ -> {:error, :invalid_assertion}
     end
   rescue
@@ -229,7 +236,9 @@ defmodule DeviceCheck.AppAttest do
   """
   @spec verify_receipt(binary(), keyword()) :: {:ok, AppAttest.Receipt.t()} | {:error, term()}
   def verify_receipt(receipt, opts) when is_binary(receipt) and is_list(opts) do
-    ReceiptVerifier.verify(receipt, opts)
+    with :ok <- known_options(opts, @receipt_options) do
+      ReceiptVerifier.verify(receipt, opts)
+    end
   end
 
   def verify_receipt(_, _), do: {:error, :invalid_receipt}
@@ -264,6 +273,28 @@ defmodule DeviceCheck.AppAttest do
   end
 
   def refresh_receipt(_, _), do: {:error, :invalid_receipt}
+
+  defp known_options(opts, keys) do
+    if Keyword.keyword?(opts) and Keyword.keys(opts) -- keys == [],
+      do: :ok,
+      else: {:error, :invalid_verification_options}
+  end
+
+  defp check_stored_identity(attestation, opts) do
+    cond do
+      Keyword.get(opts, :app_id, attestation.app_id) != attestation.app_id ->
+        {:error, :rp_id_hash_mismatch}
+
+      Keyword.get(opts, :environment, attestation.environment) != attestation.environment ->
+        {:error, :app_attest_environment_mismatch}
+
+      not is_integer(attestation.counter) or attestation.counter not in 0..0xFFFFFFFF ->
+        {:error, :invalid_assertion_counter}
+
+      true ->
+        :ok
+    end
+  end
 
   defp validate_common(app_id, environment, challenge, %DateTime{})
        when is_binary(app_id) and byte_size(app_id) in 3..255 and is_binary(challenge) and
@@ -306,7 +337,6 @@ defmodule DeviceCheck.AppAttest do
       {:ok, auth_data, att_stmt}
     else
       {:error, _} = error -> error
-      false -> {:error, :invalid_attestation_statement}
     end
   end
 
@@ -338,7 +368,6 @@ defmodule DeviceCheck.AppAttest do
       {:ok, leaf_der, intermediate_der}
     else
       {:error, _} = error -> error
-      false -> {:error, :untrusted_attestation_root}
     end
   end
 
@@ -372,7 +401,7 @@ defmodule DeviceCheck.AppAttest do
          true <-
            (credential_id_length == 32 and byte_size(tail) >= credential_id_length) ||
              {:error, :invalid_credential_id},
-         <<credential_id::binary-size(credential_id_length), cose_data::binary>> <- tail,
+         <<credential_id::binary-size(^credential_id_length), cose_data::binary>> <- tail,
          true <- Certificate.equal?(credential_id, key_id) || {:error, :credential_id_mismatch},
          true <-
            Certificate.equal?(:crypto.hash(:sha256, public_key), key_id) ||
@@ -390,7 +419,6 @@ defmodule DeviceCheck.AppAttest do
       {:ok, %{validation_category: category, bundle_version: bundle_version}}
     else
       {:error, _} = error -> error
-      false -> {:error, :invalid_authenticator_data}
       _ -> {:error, :invalid_authenticator_data}
     end
   end
@@ -400,7 +428,6 @@ defmodule DeviceCheck.AppAttest do
   defp parse_assertion_auth_data(
          <<rp_id_hash::binary-size(32), flags, counter::unsigned-big-32, extension_data::binary>>,
          app_id,
-         %Attestation{} = _attestation,
          opts
        ) do
     with true <-
@@ -411,18 +438,38 @@ defmodule DeviceCheck.AppAttest do
            Certificate.equal?(:crypto.hash(:sha256, app_id), rp_id_hash) ||
              {:error, :rp_id_hash_mismatch},
          {:ok, extensions} <- CBOR.decode_exact(extension_data),
-         {:ok, category, bundle_version} <- app_extensions(extensions, opts),
-         true <-
-           valid_validation_category?(category, opts) || {:error, :invalid_validation_category} do
+         {:ok, category, bundle_version} <- assertion_extensions(extensions, opts) do
       {:ok, %{counter: counter, validation_category: category, bundle_version: bundle_version}}
     else
       {:error, _} = error -> error
-      false -> {:error, :invalid_authenticator_data}
       _ -> {:error, :invalid_authenticator_data}
     end
   end
 
-  defp parse_assertion_auth_data(_, _, _, _), do: {:error, :invalid_authenticator_data}
+  defp parse_assertion_auth_data(_, _, _), do: {:error, :invalid_authenticator_data}
+
+  # Apple names the assertion fields separately from the attestation fields.
+  # Accept either complete pair, rejecting conflicting or mixed representations.
+  defp assertion_extensions(extensions, opts) when is_map(extensions) do
+    case Map.take(extensions, [
+           "validationCategory",
+           "bundleVersion",
+           @category_key,
+           @bundle_version_key
+         ]) do
+      %{"validationCategory" => category, "bundleVersion" => version} = pair
+      when map_size(pair) == 2 ->
+        app_extensions(%{@category_key => category, @bundle_version_key => version}, opts)
+
+      %{@category_key => _, @bundle_version_key => _} = pair when map_size(pair) == 2 ->
+        app_extensions(pair, opts)
+
+      _ ->
+        {:error, :invalid_app_attest_extensions}
+    end
+  end
+
+  defp assertion_extensions(_, _), do: {:error, :invalid_app_attest_extensions}
 
   defp cose_p256_key(cose_key) when is_map(cose_key) and map_size(cose_key) == 5 do
     with true <- cose_key[1] == 2 and cose_key[3] == -7 and cose_key[-1] == 1,
@@ -438,7 +485,7 @@ defmodule DeviceCheck.AppAttest do
   defp cose_p256_key(_), do: {:error, :invalid_cose_key}
 
   defp app_extensions(extensions, opts) when is_map(extensions) do
-    encoded_category = Map.get(extensions, @rp_id_key)
+    encoded_category = Map.get(extensions, @category_key)
     bundle_version = Map.get(extensions, @bundle_version_key)
 
     with {:ok, category} <- decode_validation_category(encoded_category),
@@ -459,11 +506,9 @@ defmodule DeviceCheck.AppAttest do
   defp app_extensions(_, _), do: {:error, :invalid_app_attest_extensions}
 
   defp valid_validation_category?(category, opts) when is_integer(category) do
-    allowed = Keyword.get(opts, :allowed_validation_categories, @valid_validation_categories)
-    category in allowed and category in @valid_validation_categories
+    allowed = Keyword.get(opts, :allowed_validation_categories, @default_categories)
+    is_list(allowed) and category in allowed and category in [10 | @default_categories]
   end
-
-  defp valid_validation_category?(_, _), do: false
 
   defp decode_validation_category(%CborTag{tag: :bytes, value: <<category::unsigned-little-32>>}),
     do: {:ok, category}
@@ -544,6 +589,7 @@ defmodule DeviceCheck.AppAttest do
         {"authorization", jwt}
       ],
       body: Base.encode64(receipt),
+      compressed: false,
       retry: false,
       redirect: false,
       receive_timeout: 15_000,
@@ -575,11 +621,6 @@ defmodule DeviceCheck.AppAttest do
   defp decode_refreshed_receipt(%Req.Response{status: 200}),
     do: {:error, :invalid_apple_receipt_response}
 
-  defp decode_refreshed_receipt(%Req.Response{status: status, body: body}),
-    do: {:error, {:apple_receipt_http_error, status, bounded_error_body(body)}}
-
-  defp bounded_error_body(body) when is_binary(body),
-    do: binary_part(body, 0, min(byte_size(body), 2_048))
-
-  defp bounded_error_body(_), do: nil
+  defp decode_refreshed_receipt(%Req.Response{status: status}),
+    do: {:error, {:apple_receipt_http_error, status}}
 end

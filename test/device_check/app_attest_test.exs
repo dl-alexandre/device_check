@@ -1,11 +1,11 @@
 defmodule DeviceCheck.AppAttestTest do
   use ExUnit.Case, async: true
 
+  alias CBOR, as: Cbor
   alias DeviceCheck.AppAttest
   alias DeviceCheck.AppAttest.Attestation
   alias DeviceCheck.AppAttest.CBOR, as: SafeCBOR
   alias DeviceCheck.AppAttest.ReceiptVerifier
-  alias CBOR, as: Cbor
   alias Elixir.CBOR.Tag
 
   @app_id "1234567890.com.example.myapp"
@@ -78,11 +78,21 @@ defmodule DeviceCheck.AppAttestTest do
              )
   end
 
+  test "historical verification still enforces certificate validity and never accepts a custom root" do
+    assert {:error, {:invalid_certificate_chain, _}} =
+             verify_vector(now: ~U[2020-01-01 00:00:00Z])
+
+    assert {:error, :invalid_verification_options} = verify_vector(root_der: <<1>>)
+    assert {:ok, attestation} = verify_vector()
+    refute inspect(attestation.receipt_info) =~ "attributes:"
+    refute inspect(attestation) =~ "receipt:"
+  end
+
   test "rejects a receipt whose signed bytes have been changed" do
     object = decode_attestation()
     statement = object["attStmt"]
     receipt = bytes!(statement["receipt"])
-    <<prefix::binary-size(byte_size(receipt) - 1), last>> = receipt
+    <<prefix::binary-size(byte_size(^receipt) - 1), last>> = receipt
 
     tampered =
       object
@@ -222,6 +232,48 @@ defmodule DeviceCheck.AppAttestTest do
              )
   end
 
+  test "signed assertions enforce the persisted counter, app ID and environment" do
+    {key, assertion, data, challenge, _} = signed_assertion(5)
+    stored = %{key | environment: :development, counter: 5}
+
+    check = fn record, opts ->
+      AppAttest.verify_assertion(
+        assertion,
+        data,
+        record,
+        challenge,
+        0,
+        [allowed_bundle_versions: ["1"]] ++ opts
+      )
+    end
+
+    assert {:error, :assertion_counter_replayed} = check.(stored, [])
+    assert {:error, :app_attest_environment_mismatch} = check.(stored, environment: :production)
+    assert {:error, :rp_id_hash_mismatch} = check.(stored, app_id: "another.app")
+
+    assert {:error, :invalid_verification_options} =
+             check.(stored, allowed_validaton_categories: [4])
+  end
+
+  test "checks both assertion field names and rejects ambiguous category values" do
+    fields = %{"validationCategory" => 4, "bundleVersion" => "1"}
+
+    verify = fn extensions ->
+      {key, assertion, data, challenge, _} = signed_assertion(5, extensions)
+
+      AppAttest.verify_assertion(assertion, data, key, challenge, 4,
+        allowed_bundle_versions: ["1"],
+        allowed_validation_categories: [4]
+      )
+    end
+
+    assert {:ok, %{counter: 5, validation_category: 4}} = verify.(fields)
+    assert {:error, :invalid_validation_category} = verify.(%{fields | "validationCategory" => 3})
+
+    assert {:error, :invalid_app_attest_extensions} =
+             verify.(Map.put(fields, "apple_validation_category_01", 3))
+  end
+
   test "rejects truncated and oversized attestation input" do
     object = attestation_object()
 
@@ -275,16 +327,18 @@ defmodule DeviceCheck.AppAttestTest do
 
   defp bytes!(%Tag{tag: :bytes, value: value}), do: value
 
-  defp signed_assertion(counter) do
+  defp signed_assertion(counter, extra_fields \\ nil) do
     app_id = @app_id
     challenge = "login-challenge-#{counter}"
     client_data = Jason.encode!(%{"challenge" => challenge, "operation" => "login"})
     {public_key, private_key} = :crypto.generate_key(:ecdh, :secp256r1)
 
-    extensions = %{
-      "apple_validation_category_01" => %Tag{tag: :bytes, value: <<1::unsigned-little-32>>},
-      "apple_bundle_version_01" => "1"
-    }
+    extensions =
+      extra_fields ||
+        %{
+          "apple_validation_category_01" => %Tag{tag: :bytes, value: <<1::unsigned-little-32>>},
+          "apple_bundle_version_01" => "1"
+        }
 
     authenticator_data =
       :crypto.hash(:sha256, app_id) <> <<0, counter::unsigned-big-32>> <> Cbor.encode(extensions)

@@ -6,6 +6,7 @@ defmodule DeviceCheck.AppAttest.Receipt do
   raw binaries. Use `risk_metric` only for the application's own risk policy.
   """
 
+  @derive {Inspect, except: [:attested_public_key, :token, :client_hash, :attributes]}
   defstruct [
     :app_id,
     :attested_public_key,
@@ -42,7 +43,7 @@ defmodule DeviceCheck.AppAttest.ReceiptVerifier do
   @signed_data_oid {1, 2, 840, 113_549, 1, 7, 2}
   @data_oid {1, 2, 840, 113_549, 1, 7, 1}
   @sha256_oid {2, 16, 840, 1, 101, 3, 4, 2, 1}
-  @ecdsa_sha256_oid {1, 2, 840, 10045, 4, 3, 2}
+  @ecdsa_sha256_oid {1, 2, 840, 10_045, 4, 3, 2}
 
   @doc false
   def verify(receipt_der, opts)
@@ -67,9 +68,6 @@ defmodule DeviceCheck.AppAttest.ReceiptVerifier do
            ),
          :ok <- validate_creation_time(verified.created_at, now) do
       {:ok, %{verified | attributes: attributes}}
-    else
-      {:error, _} = error -> error
-      _ -> {:error, :invalid_receipt}
     end
   rescue
     _ -> {:error, :invalid_receipt}
@@ -91,11 +89,12 @@ defmodule DeviceCheck.AppAttest.ReceiptVerifier do
 
   defp verify_pkcs7(receipt_der, now) do
     with {:ContentInfo, @signed_data_oid,
-          {:SignedData, _version, digest_algorithms, {:ContentInfo, @data_oid, content},
-           certificates, :asn1_NOVALUE, {:siSet, [signer_info]}}} <-
-           :public_key.der_decode(:ContentInfo, receipt_der),
+          {:SignedData, :sdVer1, digest_algorithms, {:ContentInfo, @data_oid, content},
+           certificates, :asn1_NOVALUE,
+           {:siSet,
+            [{:SignerInfo, :siVer1, _, _, :asn1_NOVALUE, _, _, :asn1_NOVALUE} = signer_info]}}}
+         when is_binary(content) <- decode_signed_receipt(receipt_der),
          :ok <- verify_algorithms(digest_algorithms, signer_info),
-         :asn1_NOVALUE <- elem(signer_info, 4),
          {:ok, signer_der, intermediate_der} <- signer_chain(certificates, signer_info),
          :ok <- Certificate.verify_chain(:receipt, [intermediate_der, signer_der], now),
          {:ok, signer_point} <- Certificate.public_key_point(signer_der),
@@ -107,6 +106,30 @@ defmodule DeviceCheck.AppAttest.ReceiptVerifier do
     end
   rescue
     _ -> {:error, :invalid_pkcs7_receipt}
+  end
+
+  # OTP 28+ decodes CMS 2009 instead of PKCS #7 records. Adapt only
+  # the record layout. Keep the embedded signed bytes and native certificates.
+  defp decode_signed_receipt(der) do
+    case :public_key.der_decode(:ContentInfo, der) do
+      {:ContentInfo, @signed_data_oid,
+       {:SignedData, :v1, digests, {:EncapsulatedContentInfo, @data_oid, content}, certs,
+        :asn1_NOVALUE,
+        [
+          {:SignerInfo, :v1, {:issuerAndSerialNumber, issuer}, digest, :asn1_NOVALUE,
+           {:SignatureAlgorithmIdentifier, oid, params}, signature, :asn1_NOVALUE}
+        ]}} ->
+        signer =
+          {:SignerInfo, :siVer1, issuer, digest, :asn1_NOVALUE,
+           {:DigestEncryptionAlgorithmIdentifier, oid, params}, signature, :asn1_NOVALUE}
+
+        {:ContentInfo, @signed_data_oid,
+         {:SignedData, :sdVer1, {:daSet, digests}, {:ContentInfo, @data_oid, content},
+          {:certSet, certs}, :asn1_NOVALUE, {:siSet, [signer]}}}
+
+      other ->
+        other
+    end
   end
 
   defp verify_algorithms(
@@ -238,7 +261,6 @@ defmodule DeviceCheck.AppAttest.ReceiptVerifier do
        }}
     else
       {:error, _} = error -> error
-      false -> {:error, :invalid_receipt_payload}
       _ -> {:error, :invalid_receipt_payload}
     end
   end

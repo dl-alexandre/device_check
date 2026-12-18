@@ -70,11 +70,8 @@ defmodule DeviceCheck.AppAttest.ASN1 do
     with {:ok, length, value_and_tail} <- read_length(length_byte, rest),
          true <- length <= @max_length || {:error, :asn1_value_too_large},
          true <- byte_size(value_and_tail) >= length || {:error, :truncated_asn1} do
-      <<value::binary-size(length), tail::binary>> = value_and_tail
+      <<value::binary-size(^length), tail::binary>> = value_and_tail
       {:ok, tag, value, tail}
-    else
-      {:error, _} = error -> error
-      _ -> {:error, :invalid_asn1}
     end
   end
 
@@ -96,7 +93,7 @@ defmodule DeviceCheck.AppAttest.ASN1 do
         {:error, :truncated_asn1}
 
       true ->
-        <<length_der::binary-size(count), tail::binary>> = rest
+        <<length_der::binary-size(^count), tail::binary>> = rest
         length = :binary.decode_unsigned(length_der)
 
         if hd(:binary.bin_to_list(length_der)) == 0 or length < 0x80,

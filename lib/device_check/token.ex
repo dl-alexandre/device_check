@@ -33,8 +33,8 @@ defmodule DeviceCheck.Token do
       try do
         {:ok, sign_locally(config, header, claims)}
       rescue
-        e in [ArgumentError, MatchError, ErlangError, File.Error] ->
-          {:error, {:token_generation_failed, Exception.message(e)}}
+        _error ->
+          {:error, {:token_generation_failed, "could not sign the DeviceCheck token"}}
       end
     end
   end
