@@ -198,8 +198,7 @@ defmodule DeviceCheck.AppAttest do
         opts
       )
       when is_binary(assertion_object) and is_binary(client_data) and is_binary(challenge) and
-             is_integer(previous_counter) and previous_counter >= 0 and
-             previous_counter <= 0xFFFFFFFF and
+             previous_counter in 0..0xFFFFFFFF and
              is_list(opts) do
     with :ok <- known_options(opts, @assertion_options),
          :ok <- check_stored_identity(attestation, opts),
@@ -409,10 +408,7 @@ defmodule DeviceCheck.AppAttest do
          true <- counter == 0 || {:error, :invalid_attestation_counter},
          true <-
            aaguid == expected_aaguid(environment) || {:error, :app_attest_environment_mismatch},
-         true <-
-           (credential_id_length == 32 and byte_size(tail) >= credential_id_length) ||
-             {:error, :invalid_credential_id},
-         <<credential_id::binary-size(^credential_id_length), cose_data::binary>> <- tail,
+         {:ok, credential_id, cose_data} <- split_credential(credential_id_length, tail),
          true <- Certificate.equal?(credential_id, key_id) || {:error, :credential_id_mismatch},
          true <-
            Certificate.equal?(:crypto.hash(:sha256, public_key), key_id) ||
@@ -435,6 +431,11 @@ defmodule DeviceCheck.AppAttest do
   end
 
   defp parse_attestation_auth_data(_, _, _, _, _, _), do: {:error, :invalid_authenticator_data}
+
+  defp split_credential(32, <<credential_id::binary-size(32), cose_data::binary>>),
+    do: {:ok, credential_id, cose_data}
+
+  defp split_credential(_, _), do: {:error, :invalid_credential_id}
 
   defp parse_assertion_auth_data(
          <<rp_id_hash::binary-size(32), flags, counter::unsigned-big-32, extension_data::binary>>,

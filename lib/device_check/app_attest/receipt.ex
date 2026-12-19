@@ -75,11 +75,13 @@ defmodule DeviceCheck.AppAttest.ReceiptVerifier do
 
   def verify(_, _), do: {:error, :receipt_too_large_or_invalid}
 
+  defguardp valid_client_hash(value)
+            when is_nil(value) or (is_binary(value) and byte_size(value) in 1..4_096)
+
   defp validate_options(app_id, public_key, expected_type, expected_client_hash, %DateTime{})
        when is_binary(app_id) and byte_size(app_id) in 1..255 and is_binary(public_key) and
               byte_size(public_key) == 65 and expected_type in ["ATTEST", "RECEIPT"] and
-              (is_nil(expected_client_hash) or
-                 (is_binary(expected_client_hash) and byte_size(expected_client_hash) in 1..4_096)) do
+              valid_client_hash(expected_client_hash) do
     if String.valid?(app_id) and String.contains?(app_id, "."),
       do: :ok,
       else: {:error, :invalid_receipt_verification_options}
